@@ -9,6 +9,7 @@ __pycache__/
 
 # Model MediaPipe (otomatis terunduh saat pertama kali run)
 models/*.task
+models/*.tflite
 
 # Video referensi lokal & hasil rekaman
 REFERENSI/

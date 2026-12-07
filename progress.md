@@ -27,7 +27,7 @@
 - [x] **Mesin Efek Visual Real-time (`effects.py`)**
   - **Hujan (`RainEffect`):** Awan badai volumetrik di bagian atas, hujan 3 lapis kedalaman dengan motion blur halus, color grading dingin/mendung, dan kilatan petir halus.
   - **Love (`LoveEffect`):** Sprite hati 3D glossy (shading Phong + specular highlight) yang menyebar dan melayang ke atas dari posisi tangan love.
-  - **Laser Disko (`LaserEffect`):** Penggelapan ruangan + sinar laser neon menyapu dengan glow aditif dan bokeh sparkle yang berganti palet warna.
+  - **Laser Disko (`LaserEffect`):** Penggelapan ruangan + sinar laser neon menyapu **di belakang orangnya** menggunakan MediaPipe Selfie Segmenter (`models/selfie_segmenter.tflite`, aktif khusus saat mode laser/disko), lengkap dengan efek *neon rim-light* di pinggir bahu/rambut dan bokeh sparkle.
   - **Bonus:** `FireworksEffect` (kembang api dengan jejak cahaya & gravitasi) dan `ConfettiEffect` (konfeti berputar 3D).
 - [x] **Aplikasi Utama & Dukungan DroidCam (`gesture_effects.py`)**
   - Mendukung kamera laptop (`/dev/video0`) dan **DroidCam dari HP** (`/dev/video2` — `Droidcam loopback video device`).
@@ -42,7 +42,7 @@
 - **Performa render (960×540 CPU):**
   - `rain`: ~57 FPS
   - `love`: ~99 FPS
-  - `laser`: ~56 FPS
+  - `laser` (di belakang orang + Selfie Segmenter): ~29.3 FPS di 640×480 (DroidCam/Webcam) / ~17 FPS di 960×540
   - `fireworks`: ~102 FPS
   - `confetti`: ~900+ FPS
 - **Hardware kamera terverifikasi:**

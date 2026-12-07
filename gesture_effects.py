@@ -45,7 +45,12 @@ MODEL_URL = (
     "https://storage.googleapis.com/mediapipe-models/"
     "hand_landmarker/hand_landmarker/float16/1/hand_landmarker.task"
 )
+SEG_MODEL_URL = (
+    "https://storage.googleapis.com/mediapipe-models/"
+    "image_segmenter/selfie_segmenter/float16/latest/selfie_segmenter.tflite"
+)
 DEFAULT_MODEL_PATH = Path(__file__).resolve().parent / "models" / "hand_landmarker.task"
+DEFAULT_SEG_MODEL_PATH = Path(__file__).resolve().parent / "models" / "selfie_segmenter.tflite"
 WINDOW_TITLE = "Efek Gestur iPhone / TikTok (q = keluar)"
 
 
@@ -96,13 +101,13 @@ def rotate_frame(frame: np.ndarray, angle: int) -> np.ndarray:
     return frame
 
 
-def ensure_model(model_path: Path) -> Path:
-    """Download MediaPipe hand_landmarker.task if missing."""
-    if model_path.exists() and model_path.stat().st_size > 1_000_000:
+def ensure_model(model_path: Path, url: str = MODEL_URL, min_bytes: int = 100_000) -> Path:
+    """Download a MediaPipe model file if missing."""
+    if model_path.exists() and model_path.stat().st_size > min_bytes:
         return model_path
     model_path.parent.mkdir(parents=True, exist_ok=True)
     print(f"[INFO] Mengunduh model MediaPipe ke {model_path} ...")
-    urllib.request.urlretrieve(MODEL_URL, str(model_path))
+    urllib.request.urlretrieve(url, str(model_path))
     print("[INFO] Model berhasil diunduh.")
     return model_path
 
@@ -234,7 +239,8 @@ def main() -> int:
                 print(f"  --camera {idx}  : /dev/video{idx} ({name}){tag}")
         return 0
 
-    model_path = ensure_model(Path(args.model))
+    model_path = ensure_model(Path(args.model), MODEL_URL, min_bytes=1_000_000)
+    seg_model_path = ensure_model(DEFAULT_SEG_MODEL_PATH, SEG_MODEL_URL, min_bytes=100_000)
 
     # Build camera cycle list (deduplicate metadata nodes by keeping working cameras)
     cam_source: Union[int, str]
@@ -284,6 +290,16 @@ def main() -> int:
         min_tracking_confidence=0.50,
     )
     landmarker = mp_vision.HandLandmarker.create_from_options(options)
+
+    # Initialize Selfie Segmenter (only invoked during laser/disco effect so lasers stay behind person)
+    seg_options = mp_vision.ImageSegmenterOptions(
+        base_options=mp_python.BaseOptions(model_asset_path=str(seg_model_path)),
+        running_mode=mp_vision.RunningMode.VIDEO,
+        output_category_mask=False,
+        output_confidence_masks=True,
+    )
+    segmenter = mp_vision.ImageSegmenter.create_from_options(seg_options)
+    smooth_mask: Optional[np.ndarray] = None
 
     tracker = GestureTracker(hold_seconds=0.25, linger_seconds=2.8)
     effects = EffectsManager()
@@ -357,12 +373,32 @@ def main() -> int:
             # Classify & smooth gestures
             g_res = tracker.update(hands, w, h, now=sim_now)
 
+            # Segment person ONLY during laser/disco effect so lasers render behind the person
+            person_mask: Optional[np.ndarray] = None
+            if effects.needs_person_mask(g_res.active_gesture):
+                # Selfie segmenter runs internally at 256x256; feeding 320px-wide RGB is much faster
+                seg_w = min(320, w)
+                seg_h = max(64, int(round(h * (seg_w / w))))
+                rgb_small = cv2.resize(rgb, (seg_w, seg_h), interpolation=cv2.INTER_LINEAR)
+                mp_seg_img = mp.Image(image_format=mp.ImageFormat.SRGB, data=rgb_small)
+                seg_res = segmenter.segment_for_video(mp_seg_img, ts_ms)
+                if seg_res.confidence_masks:
+                    raw_mask = seg_res.confidence_masks[0].numpy_view().squeeze().astype(np.float32)
+                    if smooth_mask is not None and smooth_mask.shape == raw_mask.shape:
+                        smooth_mask = smooth_mask * 0.25 + raw_mask * 0.75
+                    else:
+                        smooth_mask = raw_mask.copy()
+                    person_mask = smooth_mask
+            else:
+                smooth_mask = None
+
             # Render visual effects
             out = effects.render(
                 frame,
                 active_gesture=g_res.active_gesture,
                 dt=dt,
                 origin=g_res.origin,
+                person_mask=person_mask,
             )
 
             # Optional hand landmark skeleton (like referensi 1)
@@ -457,6 +493,7 @@ def main() -> int:
                 print(f"[REC] Rekaman disimpan: {record_path}")
         cap.release()
         landmarker.close()
+        segmenter.close()
         if not args.headless:
             cv2.destroyAllWindows()
 

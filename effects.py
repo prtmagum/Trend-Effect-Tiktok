@@ -508,7 +508,11 @@ class LaserEffect:
         self._sparkles: List[Tuple[float, float, float, float]] = []
 
     def update_and_render(
-        self, frame: np.ndarray, active: bool, dt: float
+        self,
+        frame: np.ndarray,
+        active: bool,
+        dt: float,
+        person_mask: Optional[np.ndarray] = None,
     ) -> np.ndarray:
         h, w = frame.shape[:2]
         self._time += dt
@@ -535,13 +539,7 @@ class LaserEffect:
         col1 = tuple(int(c1_a[i] * (1 - blend) + c1_b[i] * blend) for i in range(3))
         col2 = tuple(int(c2_a[i] * (1 - blend) + c2_b[i] * blend) for i in range(3))
 
-        # 1. Darken the scene like iPhone Lasers + subtle synced ambient wash
-        dark_factor = 1.0 - 0.54 * k
-        out = (frame.astype(np.float32) * dark_factor)
-        ambient = np.array(col1, dtype=np.float32) * (0.10 * k)
-        out = np.clip(out + ambient, 0, 255).astype(np.uint8)
-
-        # 2. Half-res volumetric glow buffer for silky-fast neon bloom
+        # 1. Half-res volumetric glow buffer for silky-fast neon bloom
         gw, gh = max(160, w // 2), max(120, h // 2)
         glow_small = np.zeros((gh, gw, 3), dtype=np.uint8)
         core_full = np.zeros((h, w, 3), dtype=np.uint8)
@@ -635,11 +633,48 @@ class LaserEffect:
         glow_small = cv2.GaussianBlur(glow_small, (blur_k, blur_k), 0)
         glow_full = cv2.resize(glow_small, (w, h), interpolation=cv2.INTER_LINEAR)
 
-        # Additive blend glow + white-hot core onto darkened video
-        out = cv2.add(out, glow_full)
-        out = cv2.add(out, core_full)
+        # 2. Darken background & add lasers behind subject
+        frame_f = frame.astype(np.float32)
+        bg_dark = 1.0 - (0.62 if person_mask is not None else 0.54) * k
+        ambient_bg = np.array(col1, dtype=np.float32) * (0.10 * k)
+        bg_layer = np.clip(frame_f * bg_dark + ambient_bg, 0, 255).astype(np.uint8)
+        bg_layer = cv2.add(bg_layer, glow_full)
+        bg_layer = cv2.add(bg_layer, core_full)
 
-        return out
+        if person_mask is None:
+            return bg_layer
+
+        # 3. Composite person cleanly IN FRONT of the lasers with realistic club rim-light
+        # Process mask blur/erode at compact resolution (~320px wide) for 3x faster CPU speed
+        mask = person_mask
+        if mask.ndim == 3:
+            mask = mask[:, :, 0]
+        mw = min(320, w)
+        mh = max(64, int(round(h * (mw / w))))
+        mask_s = cv2.resize(mask.astype(np.float32), (mw, mh), interpolation=cv2.INTER_LINEAR)
+        mask_s = cv2.GaussianBlur(mask_s, (5, 5), 0)
+        mask_s = np.clip((mask_s - 0.18) / 0.68, 0.0, 1.0)
+
+        # Inner neon rim-light around silhouette from backlight lasers
+        erode_k = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (5, 5))
+        inner_s = cv2.erode(mask_s, erode_k)
+        inner_s = cv2.GaussianBlur(inner_s, (9, 9), 0)
+        rim_s = np.clip(mask_s - inner_s, 0.0, 1.0)
+
+        mask_full = cv2.resize(mask_s, (w, h), interpolation=cv2.INTER_LINEAR)[:, :, None]
+        rim_full = cv2.resize(rim_s, (w, h), interpolation=cv2.INTER_LINEAR)[:, :, None]
+
+        # Slightly darken person to match club mood + subtle neon spill + rim backlight
+        fg_dark = 1.0 - 0.34 * k
+        ambient_fg = np.array(col1, dtype=np.float32) * (0.07 * k)
+        rim_color = (np.array(col1, dtype=np.float32) * 0.55 + np.array(col2, dtype=np.float32) * 0.45)
+        fg_layer = frame_f * fg_dark + ambient_fg + rim_full * rim_color * (0.55 * k)
+
+        comp = fg_layer * mask_full + bg_layer.astype(np.float32) * (1.0 - mask_full)
+
+        # Light atmospheric bloom spill (12%) wrapping gently around edges like club haze
+        comp += glow_full.astype(np.float32) * (0.12 * k)
+        return np.clip(comp, 0, 255).astype(np.uint8)
 
 
 class FireworksEffect:
@@ -821,16 +856,23 @@ class EffectsManager:
         self.fireworks = FireworksEffect()
         self.confetti = ConfettiEffect()
 
+    def needs_person_mask(self, active_gesture: Optional[str]) -> bool:
+        """Only run person segmentation when laser/disco effect is active or fading."""
+        return active_gesture == "laser" or self.laser.intensity > 0.01
+
     def render(
         self,
         frame: np.ndarray,
         active_gesture: Optional[str],
         dt: float,
         origin: Optional[Tuple[float, float]] = None,
+        person_mask: Optional[np.ndarray] = None,
     ) -> np.ndarray:
         dt = min(max(dt, 1e-4), 0.1)
         out = frame
-        out = self.laser.update_and_render(out, active_gesture == "laser", dt)
+        out = self.laser.update_and_render(
+            out, active_gesture == "laser", dt, person_mask=person_mask
+        )
         out = self.rain.update_and_render(out, active_gesture == "rain", dt)
         out = self.fireworks.update_and_render(out, active_gesture == "fireworks", dt)
         out = self.confetti.update_and_render(out, active_gesture == "confetti", dt)
