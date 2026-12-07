@@ -1,0 +1,21 @@
+# Virtual environment
+.venv/
+venv/
+
+# Python cache
+__pycache__/
+*.py[cod]
+*$py.class
+
+# Model MediaPipe (otomatis terunduh saat pertama kali run)
+models/*.task
+
+# Video referensi lokal & hasil rekaman
+REFERENSI/
+rekaman_*.mp4
+*.mp4
+
+# Editor / OS
+.DS_Store
+.vscode/
+.idea/
